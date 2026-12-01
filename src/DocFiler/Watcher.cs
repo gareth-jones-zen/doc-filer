@@ -191,7 +191,7 @@ public sealed class Watcher(string configPath)
     /// <summary>Size and modified time of every file in every folder a rule reads from.</summary>
     private static Dictionary<string, (long Length, DateTime Modified)> Snapshot(FilerConfig config)
     {
-        var folders = config.AllConvertRules.Select(rule => (rule.From, Recurse: false))
+        var folders = config.AllConvertRules.Select(rule => (rule.From, rule.Recurse))
             .Concat(config.AllCopyRules.Select(rule => (rule.From, rule.Recurse)))
             .GroupBy(folder => Path.GetFullPath(Path.Combine(config.SourceRoot, folder.From)), StringComparer.OrdinalIgnoreCase)
             .Select(group => (Path: group.Key, Recurse: group.Any(folder => folder.Recurse)));

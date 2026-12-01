@@ -23,8 +23,12 @@ public static class SelfTest
         {
             var extension = Path.GetExtension(testCase.File);
             var fileName = Path.GetFileNameWithoutExtension(testCase.File);
+            // A file in a subfolder ("2026-03 Event/Keynote.pptx", 1.8.0) is only for a recursive rule, and its output
+            // keeps the subfolder.
+            var subfolder = NormalisePath(Path.GetDirectoryName(testCase.File) ?? "");
             var matches = config.AllConvertRules
                 .Where(rule => NormalisePath(rule.From) == NormalisePath(testCase.From))
+                .Where(rule => subfolder.Length == 0 || rule.Recurse)
                 .Where(rule => rule.Extensions.Any(candidate =>
                     string.Equals(candidate, extension, StringComparison.OrdinalIgnoreCase)))
                 .Select(rule => new { rule, mapping = FileNameMapper.Map(rule, fileName) })
@@ -50,7 +54,7 @@ public static class SelfTest
             }
 
             var mapping = matches[0].mapping!;
-            var actualFolder = NormalisePath(mapping.Folder);
+            var actualFolder = NormalisePath(subfolder.Length == 0 ? mapping.Folder : $"{NormalisePath(mapping.Folder)}/{subfolder}");
             var expectedFolder = NormalisePath(testCase.Folder);
 
             if (actualFolder != expectedFolder || mapping.FileName != testCase.Name)

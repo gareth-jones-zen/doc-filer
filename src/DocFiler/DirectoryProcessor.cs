@@ -147,16 +147,23 @@ public sealed class DirectoryProcessor(FilerConfig config, bool dryRun)
             }
 
             var convertRules = config.AllConvertRules.Where(rule => Normalise(rule.From) == from).ToList();
-            var copyRules = config.AllCopyRules.Where(rule => Normalise(rule.From) == from).ToList();
+            // A recursive convert rule (1.8.0) looks in the subfolders too, so they're checked as well.
+            var option = convertRules.Any(rule => rule.Recurse) ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
 
-            foreach (var file in Directory.GetFiles(directory))
+            foreach (var file in Directory.GetFiles(directory, "*", option))
             {
-                var name = Path.GetFileNameWithoutExtension(file);
-                var converted = convertRules.Any(rule =>
-                    MatchesExtension(file, rule.Extensions) && FileNameMapper.Map(rule, name) is not null);
-                var copied = copyRules.Any(rule => MatchesExtension(file, rule.Extensions));
+                if (IsSystemFile(file) || IsPartial(directory, file))
+                {
+                    continue;
+                }
 
-                if (!converted && !copied && !IsSystemFile(file))
+                var inSubfolder = !SameFolder(Path.GetDirectoryName(file)!, directory);
+                var name = Path.GetFileNameWithoutExtension(file);
+                var converted = convertRules.Any(rule => (rule.Recurse || !inSubfolder) &&
+                    MatchesExtension(file, rule.Extensions) && FileNameMapper.Map(rule, name) is not null);
+                var copied = config.AllCopyRules.Any(rule => Copies(config, rule, file));
+
+                if (!converted && !copied)
                 {
                     unmatched.Add(file);
                 }
@@ -166,11 +173,28 @@ public sealed class DirectoryProcessor(FilerConfig config, bool dryRun)
         return unmatched;
     }
 
+    /// <summary>Whether a copy rule takes this staging file: in its folder (or under it, when it recurses), with one of its extensions.</summary>
+    private static bool Copies(FilerConfig config, CopyRule rule, string file)
+    {
+        var folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(config.SourceRoot, rule.From)));
+        var parent = Path.GetDirectoryName(file)!;
+        var inside = SameFolder(parent, folder) ||
+                     (rule.Recurse && parent.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+        return inside && MatchesExtension(file, rule.Extensions);
+    }
+
+    private static bool SameFolder(string a, string b) =>
+        string.Equals(Path.TrimEndingDirectorySeparator(a), Path.TrimEndingDirectorySeparator(b), StringComparison.OrdinalIgnoreCase);
+
     private static bool IsSystemFile(string file)
     {
         var name = Path.GetFileName(file);
         return name.StartsWith("~$") || name.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>A deck conversion's work in progress (1.8.0): "name.md.partial", or anything in "name-assets.partial/".</summary>
+    private static bool IsPartial(string root, string file) =>
+        Path.GetRelativePath(root, file).Split('\\', '/').Any(part => part.EndsWith(".partial", StringComparison.OrdinalIgnoreCase));
 
     private static string Normalise(string path) => path.Replace('\\', '/').Trim('/');
 
@@ -183,9 +207,11 @@ public sealed class DirectoryProcessor(FilerConfig config, bool dryRun)
             return;
         }
 
-        foreach (var sourceFile in Directory.GetFiles(sourceDirectory))
+        // recurse (1.8.0): the subfolders too, each file's output keeping its subfolder under the rule's "to".
+        var searchOption = rule.Recurse ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
+        foreach (var sourceFile in Directory.GetFiles(sourceDirectory, "*", searchOption))
         {
-            if (!MatchesExtension(sourceFile, rule.Extensions))
+            if (!MatchesExtension(sourceFile, rule.Extensions) || IsSystemFile(sourceFile) || IsPartial(sourceDirectory, sourceFile))
             {
                 continue;
             }
@@ -196,7 +222,8 @@ public sealed class DirectoryProcessor(FilerConfig config, bool dryRun)
                 continue;
             }
 
-            var destinationDirectory = Path.GetFullPath(Path.Combine(sourceDirectory, mapping.Folder));
+            var subfolder = Path.GetRelativePath(sourceDirectory, Path.GetDirectoryName(sourceFile)!);
+            var destinationDirectory = Path.GetFullPath(Path.Combine(sourceDirectory, mapping.Folder, subfolder == "." ? "" : subfolder));
             var destinationFile = Path.Combine(destinationDirectory, mapping.FileName);
 
             if (IsUpToDate(sourceFile, destinationFile))
@@ -219,6 +246,7 @@ public sealed class DirectoryProcessor(FilerConfig config, bool dryRun)
             {
                 Converter.Pandoc => RunPandoc(sourceFile, destinationFile, rule),
                 Converter.Copy => CopyFile(sourceFile, destinationFile),
+                Converter.Pptx => DeckConverter.Convert(sourceFile, destinationFile, rule),
                 _ => throw new InvalidOperationException($"Unknown converter: {rule.Converter}")
             };
 
@@ -228,7 +256,7 @@ public sealed class DirectoryProcessor(FilerConfig config, bool dryRun)
                 continue;
             }
 
-            if (rule.Prettify && destinationFile.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
+            if (rule.Prettify && rule.Converter != Converter.Pptx && destinationFile.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
             {
                 File.WriteAllText(destinationFile, TranscriptPrettifier.Prettify(File.ReadAllText(destinationFile)));
             }

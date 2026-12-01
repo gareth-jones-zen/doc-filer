@@ -2,7 +2,7 @@
 
 Converts documents saved into a staging folder to markdown, and files them into a repo by
 filename rules. Teams transcripts (.docx or .txt), OneNote pages saved as HTML, Word forms,
-reports: name the file by a convention, save it to staging, and it lands in the right folder
+reports, PowerPoint decks (with their pictures): name the file by a convention, save it to staging, and it lands in the right folder
 of the repo under the right name.
 
 It pairs with [teams-transcripts](https://github.com/gareth-jones-zen/teams-transcripts),
@@ -328,7 +328,7 @@ twice, to both destinations. Use negative lookaheads to carve exceptions out of 
 rule, and add a self-test case for each.
 
 **Convert rules** match a regex against the filename without its extension, scanning `from`
-(relative to `sourceRoot`, not recursive):
+(relative to `sourceRoot`): its top level, or with `recurse` its subfolders too:
 
 | Group | Meaning |
 |---|---|
@@ -344,21 +344,92 @@ Per-rule settings, all optional:
 
 | Setting | What it does |
 |---|---|
-| `converter` | `Pandoc` (default) or `Copy`, for `.txt` that needs no conversion |
+| `converter` | `Pandoc` (default), `Copy` for `.txt` that needs no conversion, or `Pptx` for PowerPoint decks (1.8.0, below) |
+| `recurse` | (1.8.0) Scan `from`'s subfolders too, each file's output keeping its subfolder under `to`: one rule for a folder per event, say. Off by default |
 | `format` | pandoc output format, `markdown` by default. `gfm` for anything with tables: pandoc's markdown writes complex tables as grid tables, which render as a wall of `+---+` everywhere else |
 | `inputFormat` | Overrides the format picked from the extension. `.html` is read as `html-native_divs-native_spans`, which strips a browser-saved page's layout wrappers; a OneNote rule sets `html`, because OneNote writes bold as a styled span |
 | `luaFilter` | A pandoc Lua filter: a path relative to the config, or the name of one shipped in `filters/` |
 | `wrap` | pandoc `--wrap`: `none` keeps one line per bullet |
-| `prettify` | `false` switches off the Teams transcript clean-up. Use it for anything that isn't a transcript |
+| `prettify` | `false` switches off the Teams transcript clean-up. Use it for anything that isn't a transcript (never applied to a `Pptx` rule) |
+| `drop` | `Pptx` only: regexes (.NET, as `match` is; `(?i)` for any case) for paragraphs, titles and notes to leave out, such as a classification label on every slide |
+| `pictures` | `Pptx` only: `true` pulls the deck's pictures out into `<name>-assets/` beside the markdown. Off by default |
+| `maxPictureMb` | `Pptx` with `pictures`: the most a deck's pictures may come to (default 20); past it the largest are left out and listed |
 
 **Copy rules** copy files with matching `extensions` from `from` (relative to `sourceRoot`)
 to `to` (relative to the repo). `recurse` keeps subfolders, which is how per-person and
 per-series folders come through. `sensitivity` (1.7.0) is the journal's for what the rule files (above).
 
+## PowerPoint decks: `converter = "Pptx"` (1.8.0)
+
+A `.pptx` is converted to markdown slide by slide by [background-tools-lib](https://github.com/gareth-jones-zen/background-tools-lib)'s
+`Decks` (the converter sharepoint-files uses too), straight from the deck's Open XML: no pandoc, no Office. Its output
+is GitHub markdown (its tables are pipe tables), so `format`, `inputFormat`, `luaFilter` and `wrap` don't apply, and
+`prettify` is never run on it.
+
+```toml
+[[convert]]
+from = 'Briefings/Ad-hoc'
+match = '^(?<label>.*?) ?(?<date>\d{4}-\d{2})$'
+extensions = ['.pptx']
+to = '../markdown/ad-hoc'
+name = '{date}-{label-slug}-deck'
+converter = 'Pptx'
+drop = ['(?i)^classified as confidential$']   # a label on every slide
+pictures = true                               # the deck's pictures in <name>-assets/ beside it
+# max_picture_mb = 20
+
+[[copy]]                                      # the copy rule brings the pictures with the markdown
+from = 'Briefings/markdown/ad-hoc'
+extensions = ['.md', '.png', '.jpg', '.gif']
+to = 'reports/ad-hoc'
+recurse = true
+```
+
+**What it writes:**
+
+```yaml
+---
+title: "AI collaboration"                    # the first slide's title (else the file's name)
+source: "Openreach CP AI session 2026-11.pptx"
+slides: 14
+converted: 2026-12-01
+pictures: [3, 9]   # slides with a picture or object this markdown doesn't show: open the deck for them
+pictures_left_out: ["slide-07-1.png (6.2 MB)"]   # over max_picture_mb, largest first (only when any)
+---
+
+# AI collaboration
+
+## Slide 1: AI collaboration
+...
+```
+
+- **The slides:** `## Slide N: <title>` (`(hidden)` after a hidden one's), text in reading order, bullets nested by
+  level, tables as pipe tables, charts as their title and a table of their data, SmartArt as bullets, speaker notes
+  quoted. Only slides are read, never layouts or masters. A slide with no readable text says to see the original deck.
+- **`pictures:`** lists the slides a reader should open the deck for: a picture not pulled out (with `pictures` off,
+  every picture), an embedded object, or a chart or SmartArt with nothing readable in the file. Charts and shapes drawn
+  in PowerPoint aren't pictures: their text and data are all the markdown has.
+- **With `pictures = true`**, each picture placed on a slide that is PNG, JPEG or GIF is written to
+  `<name>-assets/slide-07-1.png` (the first slide it's on, then its place there in reading order) and linked where it
+  sits, `![Slide 7, picture 1: <alt text>](<name>-assets/slide-07-1.png)`, so a picture-only slide reads as its
+  pictures. **The same image on several slides is written once.** Not taken: EMF, WMF, TIFF and SVG (the slide says
+  `[picture (EMF, not extracted)]` and is listed in `pictures:`), anything on a layout or master (logos, backgrounds),
+  and icons smaller than 150 pixels on both sides. A deck converted again replaces its `-assets` folder in staging; the
+  repo's copy keeps any picture it no longer has, as copy rules never delete.
+- **The size cap:** past `max_picture_mb` for one deck, the largest pictures are left out, said on their slides and
+  listed in `pictures_left_out`, so a photo-heavy deck can't bloat the repo.
+- **A failure is any other file's:** a file that isn't really a deck (renamed, corrupt, password-protected) or one still
+  syncing is a failed conversion, retried by the watcher and then notified. **Nothing half-written reaches a copy
+  rule:** the markdown and pictures are written as `<name>.md.partial` and `<name>-assets.partial/` (which no rule
+  takes), then moved into place, the markdown last; a run that dies part-way is done again by the next.
+- **A deck open in PowerPoint** leaves a `~$` lock file beside it, which no rule converts or reports.
+
 ## Self-test
 
 `--self-test` checks every `selfTest` case against the rules without touching any files:
-the name must match exactly one rule and land where expected.
+the name must match exactly one rule and land where expected. For a `recurse` rule (1.8.0), `file` can name a
+subfolder of `from` (`'2026-03 Expo/Keynote.pptx'`), and `folder` then ends with it too
+(`'../markdown/conferences/2026-03 Expo'`).
 
 ```jsonc
 { "from": "Notes", "file": "AB 1-2-1 2026-08-19-part1.docx",
@@ -467,6 +538,7 @@ src/DocFiler/                 the tool, as a library
   FileNameMapper.cs           filename → folder and name
   TranscriptPrettifier.cs     Teams markdown clean-up
   SelfTest.cs                 routing checks from the config
+  DeckConverter.cs            converter = "Pptx": a deck to markdown and its pictures (background-tools-lib's Decks)
   Pdf.cs                      the pdf command
 src/DocFiler.Console/         doc-filer.exe
 src/DocFiler.Background/      doc-filer-background.exe (no window)

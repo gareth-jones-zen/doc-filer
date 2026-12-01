@@ -323,6 +323,31 @@ public sealed class FilerConfig
             problems.Add($"convert rule for '{rule.From}' has no match pattern.");
         }
 
+        foreach (var rule in AllConvertRules)
+        {
+            if (rule.Converter != Converter.Pptx && (rule.Drop.Count > 0 || rule.Pictures))
+            {
+                problems.Add($"convert rule for '{rule.From}': drop and pictures are for converter = \"Pptx\" only.");
+            }
+
+            if (rule.MaxPictureMb <= 0)
+            {
+                problems.Add($"convert rule for '{rule.From}': max_picture_mb should be more than 0, not {rule.MaxPictureMb}.");
+            }
+
+            foreach (var pattern in rule.Drop)
+            {
+                try
+                {
+                    _ = new System.Text.RegularExpressions.Regex(pattern);
+                }
+                catch (ArgumentException exception)
+                {
+                    problems.Add($"convert rule for '{rule.From}': drop pattern '{pattern}' isn't a valid regex ({exception.Message}).");
+                }
+            }
+        }
+
         AfterRunCommands = [];
         if (AfterRun is JsonArray commands)
         {
@@ -444,7 +469,13 @@ public enum Converter
     Pandoc,
 
     /// <summary>Straight file copy (for .txt transcripts that need no conversion).</summary>
-    Copy
+    Copy,
+
+    /// <summary>
+    /// A PowerPoint deck (.pptx) to markdown, slide by slide, with a frontmatter (1.8.0): background-tools-lib's Decks,
+    /// read from the deck's Open XML, so no pandoc and no Office. Optionally its pictures beside it (<see cref="ConvertRule.Pictures"/>).
+    /// </summary>
+    Pptx
 }
 
 /// <summary>
@@ -453,8 +484,14 @@ public enum Converter
 /// </summary>
 public sealed class ConvertRule
 {
-    /// <summary>Directory to scan, relative to sourceRoot. Not recursive.</summary>
+    /// <summary>Directory to scan, relative to sourceRoot. Its top level only, unless <see cref="Recurse"/>.</summary>
     public string From { get; set; } = "";
+
+    /// <summary>
+    /// Optional (1.8.0): scan <see cref="From"/>'s subfolders too, each file's output keeping its subfolder under
+    /// <see cref="To"/> (one rule for a folder per event, say), as a copy rule's recurse does.
+    /// </summary>
+    public bool Recurse { get; set; }
 
     /// <summary>
     /// Regex matched against the filename without its extension. Named groups:
@@ -511,13 +548,29 @@ public sealed class ConvertRule
     /// </summary>
     public string Wrap { get; set; } = "";
 
-    /// <summary>Apply the Teams transcript clean-up to the resulting markdown.</summary>
+    /// <summary>Apply the Teams transcript clean-up to the resulting markdown. Never for a Pptx rule.</summary>
     public bool Prettify { get; set; } = true;
+
+    /// <summary>
+    /// Pptx rules only (1.8.0): regexes (.NET, as match is; (?i) for any case) for paragraphs, titles and notes to leave
+    /// out, such as a "Classified as Confidential" label that would otherwise repeat on every slide.
+    /// </summary>
+    public List<string> Drop { get; set; } = [];
+
+    /// <summary>
+    /// Pptx rules only (1.8.0): pull out the pictures placed on slides (PNG, JPEG, GIF; not icons, not layouts' or
+    /// masters') into "&lt;name&gt;-assets/" beside the markdown, each linked where it sits. Off by default.
+    /// </summary>
+    public bool Pictures { get; set; }
+
+    /// <summary>Pptx rules with pictures (1.8.0): the most a deck's pictures may come to, in MB; past it the largest are left out and listed.</summary>
+    public double MaxPictureMb { get; set; } = 20;
 
     public ConvertRule Clone()
     {
         var clone = (ConvertRule)MemberwiseClone();
         clone.Extensions = [.. Extensions];
+        clone.Drop = [.. Drop];
         return clone;
     }
 }
