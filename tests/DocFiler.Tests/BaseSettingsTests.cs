@@ -102,4 +102,28 @@ public sealed class BaseSettingsTests : IDisposable
         Assert.Contains("doesn't exist", error.Message);
         Assert.Contains("nope.toml", error.Message);
     }
+
+    [Fact]
+    public void Settle_minutes_comes_from_the_base_the_config_wins_and_a_bad_value_is_refused()
+    {
+        try
+        {
+            Assert.Equal(TimeSpan.FromMinutes(5), Load("").SettleWindow);   // absent: five minutes
+
+            var basePath = Path.Combine(dir, "tools", "base-config.toml");
+            File.WriteAllText(basePath, "settle_minutes = 2\n" + File.ReadAllText(basePath));
+            var fromBase = Load("base = 'base-config.toml'\n");
+            Assert.Equal(TimeSpan.FromMinutes(2), fromBase.SettleWindow);
+            Assert.Equal(TimeSpan.FromMinutes(2), WinBackground.Settling.Window);
+
+            Assert.Equal(TimeSpan.Zero, Load("base = 'base-config.toml'\nsettle_minutes = 0\n").SettleWindow);
+
+            var error = Assert.Throws<InvalidDataException>(() => Load("settle_minutes = 61\n"));
+            Assert.Contains("settle_minutes", error.Message);
+        }
+        finally
+        {
+            WinBackground.Settling.Window = TimeSpan.FromMinutes(WinBackground.Settling.DefaultMinutes);
+        }
+    }
 }

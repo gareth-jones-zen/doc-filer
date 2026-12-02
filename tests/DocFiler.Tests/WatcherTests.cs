@@ -13,16 +13,39 @@ public sealed class WatcherTests
 
     private sealed record Call(DateTime At, IReadOnlyList<string> Fresh, bool ReportFailures);
 
+    /// <summary>A fake wake: the machine woke at <paramref name="woke"/> (on the test's clock), or never.</summary>
+    private sealed class Wakes(DateTime? woke) : IWakeSource
+    {
+        public DateTime? LastWakeUtc() => woke;
+
+        public DateTime? LogonUtc() => null;
+    }
+
+    /// <summary>A file lock, as Windows reports one: transient, so held just after a wake.</summary>
+    private static IOException Locked() =>
+        new("The process cannot access the file because it is being used by another process.") { HResult = unchecked((int)0x80070020) };
+
     /// <summary>Runs a watcher for a number of 30-second passes on a fake clock. onPass runs before each pass's
     /// checks (after its sleep), with the pass number from 1.</summary>
     private static List<Call> Watch(Sandbox box, int passes, Func<int>? result = null, Action<int, DateTime>? onPass = null,
-        DateTime? start = null)
+        DateTime? start = null, IWakeSource? wakes = null)
     {
         var now = start ?? Start;
         var count = 0;
         var calls = new List<Call>();
         var watcher = new Watcher(box.ConfigPath)
         {
+            Settling = new SettleOptions
+            {
+                Settling = new Settling(wakes ?? new Wakes(null), () => now, TimeSpan.Zero),
+                Window = TimeSpan.FromMinutes(5),
+                What = "filing run",
+                Delay = (wait, _) =>
+                {
+                    now += wait;
+                    return Task.CompletedTask;
+                },
+            },
             Now = () => now,
             Sleep = wait =>
             {
@@ -199,6 +222,80 @@ public sealed class WatcherTests
         box.AddStaging("Stray name.txt");
         var third = Watch(box, passes: 1);
         Assert.Equal([stray], third[0].Fresh);
+    }
+
+    [Fact]
+    public void A_file_lock_just_after_waking_is_held_and_tried_again_in_the_pass_keeping_the_unmatched_files()
+    {
+        using var box = new Sandbox();
+        using var log = new LogCapture(box.Root);
+        var stray = box.AddStaging("Stray name.txt");
+        var tries = 0;
+        var calls = Watch(box, passes: 2, result: () => ++tries == 1 ? throw Locked() : 0, wakes: new Wakes(Start.AddSeconds(-40)));
+
+        // Tried at once, then 15 s later; the unmatched file still reaches the run that finished.
+        Assert.Equal([Start, Start.AddSeconds(15)], calls.Select(call => call.At));
+        Assert.Equal([stray], calls[1].Fresh);
+        Assert.Contains(log.Lines, line => line.Contains("settle: held, not notified: filing run failed 40 s after waking (file lock: IOException:", StringComparison.Ordinal));
+        Assert.Contains(log.Lines, line => line.Contains("settle: filing run worked on try 2", StringComparison.Ordinal));
+        Assert.DoesNotContain(log.Lines, line => line.Contains("ERROR", StringComparison.Ordinal));
+        Assert.Single(log.Lines, line => line.EndsWith($" WARNING: No rule matches {stray}", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_file_lock_with_no_wake_is_logged_as_before_with_the_method_and_the_change_is_not_retried_in_the_pass()
+    {
+        using var box = new Sandbox();
+        using var log = new LogCapture(box.Root);
+        var tries = 0;
+        var calls = Watch(box, passes: 6, result: () => ++tries == 2 ? throw Locked() : 0, onPass: (pass, _) =>
+        {
+            if (pass == 1)
+            {
+                box.AddStaging("Note 2026-11-13.txt");
+            }
+        });
+
+        Assert.Equal(2, calls.Count);
+        Assert.Contains(log.Lines, line => line.Contains("ERROR: Watch pass failed, will try again: IOException: The process cannot access the file", StringComparison.Ordinal));
+        Assert.DoesNotContain(log.Lines, line => line.Contains("settle:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_first_run_still_failing_after_the_window_stops_the_watcher_with_the_note()
+    {
+        using var box = new Sandbox();
+        using var log = new LogCapture(box.Root);
+        var now = Start;
+        var tries = 0;
+        var watcher = new Watcher(box.ConfigPath)
+        {
+            Settling = new SettleOptions
+            {
+                Settling = new Settling(new Wakes(Start), () => now, TimeSpan.Zero),
+                Window = TimeSpan.FromMinutes(5),
+                Delay = (wait, _) =>
+                {
+                    now += wait;
+                    return Task.CompletedTask;
+                },
+            },
+            Now = () => now,
+            Sleep = _ => throw new Stop(),
+            RunFiler = (_, _, _) =>
+            {
+                tries++;
+                throw Locked();
+            },
+            StateFolder = box.State,
+        };
+
+        Assert.Equal(2, watcher.Run());
+        // At 0, 15 s, then every 30 s to 4:45, and the last at 5:15, past the window.
+        Assert.Equal(12, tries);
+        var line = Assert.Single(log.Lines, l => l.Contains("ERROR: First run failed, not watching: IOException:", StringComparison.Ordinal));
+        Assert.Contains("(also failing since ", line);
+        Assert.EndsWith("just after waking)", line);
     }
 
     [Fact]

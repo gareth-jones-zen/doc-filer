@@ -107,6 +107,14 @@ to remember to run it.
   and `end_date` apply: outside them nothing is filed, and what arrived meanwhile is filed once they open. **Default:
   always.** `every_minutes` is refused: it checks the folders in seconds, `[watch] check_every_seconds`, which stays
   in `[watch]` with `settle_seconds`. `autostart status` says if the registered task no longer matches.
+- **Just after a wake or logon, a run's passing failure is retried, not logged as an error (1.9.0).** A run that throws
+  a transient failure (a folder or file another program had open, the network) within **`settle_minutes`** (top level,
+  usually in the base file; default 5, 0 turns it off; background-tools-lib's Settle) of the laptop waking or you
+  logging on is logged as `settle: held, not notified: ...` and tried again in the same pass, after 15 seconds then
+  every 30, until it works or the window has passed. Still failing after it, it's handled as before (the first run's
+  failure stops the watcher; a later run's is logged as `Watch pass failed`), with `(also failing since 08:44, just
+  after waking)` on the line. Not to be confused with `[watch] settle_seconds`, the wait for the folders to go quiet.
+  The unmatched-file record is replaced in one step, retried while something has it open, and named if it can't be.
 
 ### Starting it at logon: `autostart`
 
@@ -320,6 +328,7 @@ name = '{date}-{label}{part}'
 | `log` | The log file for every run and the watcher (`autostart on` uses it); relative to the config, `~` and `%VARIABLES%` expanded. `--log` wins |
 | `hook` | `true`: a one-off run runs the hook and the git commit too, as `--hook` does, so a run by hand leaves the repo as the watcher would |
 | `journalFile` | The shared activity journal (1.7.0, above), usually from the base; relative to the config, `~` and `%VARIABLES%` expanded |
+| `settleMinutes` | Minutes after a wake or logon in which a run's transient failure is retried quietly (1.9.0, "Watch mode"); usually from the base; 0 to 60, default 5, 0 off |
 | `archive` | Folders whose old dated files move into an archive (above) |
 | `selfTest` | Routing checks, below |
 

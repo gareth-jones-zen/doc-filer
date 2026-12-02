@@ -81,6 +81,9 @@ public sealed class FilerConfig
 
     [JsonIgnore] public WinBackground.ScheduleSettings ResolvedSchedule { get; private set; } = new();
 
+    /// <summary>The settling window from settle_minutes (five minutes when absent; zero for off).</summary>
+    [JsonIgnore] public TimeSpan SettleWindow { get; private set; } = TimeSpan.FromMinutes(WinBackground.Settling.DefaultMinutes);
+
     /// <summary>
     /// Optional (1.2.0): the log file, for every run and for the watcher (autostart on uses it). Relative to the config
     /// file; ~ and %VARIABLES% are expanded. --log, where given, wins.
@@ -99,6 +102,14 @@ public sealed class FilerConfig
     /// were away" view. Relative to the config file; ~ and %VARIABLES% are expanded. Unset (the default) writes none.
     /// </summary>
     public string JournalFile { get; set; } = "";
+
+    /// <summary>
+    /// Optional (1.9.0): the minutes after the laptop wakes or someone logs on in which a run's transient failure (a
+    /// file lock, the network) is retried quietly (background-tools-lib's Settle), usually from the base file. A whole
+    /// number from 0 to 60; default 5; 0 turns it off. Not [watch] settle_seconds, which is how long the staging
+    /// folders must be still before a run.
+    /// </summary>
+    public JsonNode? SettleMinutes { get; set; }
 
     /// <summary>
     /// Folders in the repo whose dated files move into an archive once they're old enough, so the
@@ -136,7 +147,7 @@ public sealed class FilerConfig
     [
         "source_root", "repo_root", "pandoc", "people", "person_convert_templates", "person_copy_templates", "convert",
         "copy", "after_run", "git", "watch", "log", "hook", "archive", "self_test", "notify", "review", "schedule",
-        "journal_file",
+        "journal_file", "settle_minutes",
     ];
 
     /// <summary>[schedule] as the shared ScheduleSettings (a watcher's). A TOML config's keys arrive camelCased (TomlConfig.Key),
@@ -164,6 +175,23 @@ public sealed class FilerConfig
             throw new InvalidDataException($"{where}: every_minutes doesn't apply to doc-filer, which checks its staging folders in seconds: "
                                            + "set [watch] check_every_seconds instead.");
         return schedule;
+    }
+
+    /// <summary>settle_minutes, through the library's own check (WinBackground.Settling.MinutesFrom), so every tool
+    /// accepts and refuses the same values.</summary>
+    internal static TimeSpan ReadSettleMinutes(JsonNode? node, string configPath)
+    {
+        var table = new Tomlyn.Model.TomlTable();
+        if (node is not null)
+            table[WinBackground.Settling.SettingName] = Toml(node, configPath)!;
+        try
+        {
+            return TimeSpan.FromMinutes(WinBackground.Settling.MinutesFrom(table, configPath));
+        }
+        catch (FormatException error)
+        {
+            throw new InvalidDataException(error.Message, error);
+        }
     }
 
     private static string Snake(string key) =>
@@ -226,6 +254,8 @@ public sealed class FilerConfig
         config.ExpandPersonTemplates();
         config.Validate();
         config.ResolvedSchedule = ReadSchedule(config.Schedule, config.ConfigPath);
+        config.SettleWindow = ReadSettleMinutes(config.SettleMinutes, config.ConfigPath);
+        WinBackground.Settling.Window = config.SettleWindow;
         return config;
     }
 

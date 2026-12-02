@@ -18,6 +18,14 @@ namespace DocFiler;
 /// hook hears of it. A settle period can't catch everything: on 2 Nov 2026 a run on waking
 /// from sleep read a weekly update OneDrive was still downloading, and pandoc failed on it.
 /// Without a retry it would have waited for the next change to that file.
+///
+/// 1.9.0: each run (the first, a change's, a retry's, a new day's) goes through background-tools-lib's Settle, so a
+/// run that throws a transient failure (a folder OneDrive or an antivirus had locked, say) in the first minutes after
+/// the laptop wakes or GJ logs on is logged as held and tried again inside the pass (after 15 s, then every 30 s)
+/// until the window (top-level settle_minutes, default 5) has passed. Before, the first run's failure at logon stopped
+/// the watcher, and a later run's left the change unfiled until the next one. A failure that isn't transient, or still
+/// fails once the window has passed, is handled as before (the first run's stops the watcher; a later run's is
+/// logged), with "(also failing since HH:mm, just after waking)" on its line.
 /// </summary>
 public sealed class Watcher(string configPath)
 {
@@ -33,6 +41,9 @@ public sealed class Watcher(string configPath)
     private string _unmatchedState = "";
     private int _retries;
     private DateTime? _retryAt;
+    // Unmatched files recorded as reported but not yet handed to a run that finished: a run that throws (and is
+    // tried again by Settle) still passes them on.
+    private readonly List<string> _pendingFresh = [];
 
     // Seams for the tests: the clock, the wait between passes, one filing run, and where the
     // unmatched-file record lives. The defaults are the real ones.
@@ -42,6 +53,9 @@ public sealed class Watcher(string configPath)
         (config, fresh, reportFailures) => Filer.Run(config, dryRun: false, hook: true, fresh, LockWait, reportFailures, by: ActivityJournal.By.Auto);
     internal string StateFolder { get; init; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "doc-filer");
+    /// <summary>How a run's transient failure is retried after a wake or logon: the machine's wakes and Task.Delay
+    /// when null (tests give a fake clock and wake).</summary>
+    internal SettleOptions? Settling { get; init; }
 
     public int Run()
     {
@@ -68,7 +82,18 @@ public sealed class Watcher(string configPath)
             _knownUnmatched = new HashSet<string>(File.ReadAllLines(_unmatchedState), StringComparer.OrdinalIgnoreCase);
         }
 
-        RunOnce(config);
+        try
+        {
+            Pass(config);
+        }
+        catch (Exception exception)
+        {
+            // As before 1.9.0, a first run that fails stops the watcher (exit 2, as a config error does), now once any
+            // transient failure just after logon has had its retries.
+            Log.Error($"First run failed, not watching: {FailureText.Line(exception)}{Settle.Note(exception)}");
+            return 2;
+        }
+
         var snapshot = Snapshot(config);
         DateTime? changedAt = null;
         var beat = Now();
@@ -133,7 +158,7 @@ public sealed class Watcher(string configPath)
                 // A failed file's retry, when nothing else is waiting to run.
                 if (changedAt is null && _retryAt is not null && Now() >= _retryAt)
                 {
-                    RunOnce(config);
+                    Pass(config);
                     snapshot = Snapshot(config);
                     continue;
                 }
@@ -144,38 +169,47 @@ public sealed class Watcher(string configPath)
                 }
 
                 changedAt = null;
-                RunOnce(config);
+                Pass(config);
                 snapshot = Snapshot(config);
                 ranOn = Now().Date;
             }
             catch (Exception exception)
             {
-                Log.Error($"Watch pass failed, will try again: {exception.Message}");
+                Log.Error($"Watch pass failed, will try again: {FailureText.Line(exception)}{Settle.Note(exception)}");
             }
         }
     }
 
+    /// <summary>One run, retried by Settle while a transient failure comes just after a wake or logon.</summary>
+    private void Pass(FilerConfig config) =>
+        Settle.Run(() => RunOnce(config), Log.Info, Settling ?? new SettleOptions { What = "filing run" });
+
     private void RunOnce(FilerConfig config)
     {
         var unmatched = DirectoryProcessor.FindUnmatched(config);
-        var before = _knownUnmatched.Count;
-        var fresh = unmatched.Where(file => _knownUnmatched.Add(file)).ToList();
+        var known = new HashSet<string>(_knownUnmatched, StringComparer.OrdinalIgnoreCase);
+        var fresh = unmatched.Where(known.Add).ToList();
         // Forget files that have gone, so one saved again under the same name is reported again.
-        _knownUnmatched.IntersectWith(unmatched);
-        if (fresh.Count > 0 || _knownUnmatched.Count != before)
+        known.IntersectWith(unmatched);
+        if (!known.SetEquals(_knownUnmatched))
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_unmatchedState)!);
-            File.WriteAllLines(_unmatchedState, _knownUnmatched.Order());
+            // Replaced in one step, retried while another program has it open, and named if it still can't be (1.9.0).
+            var text = string.Concat(known.Order().Select(file => file + Environment.NewLine));
+            AtomicFile.Write(_unmatchedState, new System.Text.UTF8Encoding(false).GetBytes(text), "doc-filer's record of unmatched staging files");
         }
+        _knownUnmatched = known;
 
         foreach (var file in fresh)
         {
             Log.Warn($"No rule matches {file}");
         }
+        _pendingFresh.AddRange(fresh);
 
         // The last try reports the failure; the ones before it don't, as a retry may well fix it.
         var willRetry = _retries < MaxRetries;
-        if (RunFiler(config, fresh, !willRetry) == 1 && willRetry)
+        var result = RunFiler(config, [.. _pendingFresh], !willRetry);
+        _pendingFresh.Clear();
+        if (result == 1 && willRetry)
         {
             _retries++;
             _retryAt = Now() + RetryDelay;

@@ -39,6 +39,19 @@ internal static class ConfigDump
             case bool or int or Converter:
                 Console.WriteLine($"{path} = {value}");
                 break;
+            case WinBackground.ScheduleSettings schedule:
+                Console.WriteLine($"{path} = {schedule.Fingerprint(WinBackground.TaskKind.Watcher)}");
+                break;
+            case TimeSpan span:
+                Console.WriteLine($"{path} = {span.TotalMinutes:0.##} min");
+                break;
+            case List<List<string>> commands:
+                Console.WriteLine($"{path}.Count = {commands.Count}");
+                for (var i = 0; i < commands.Count; i++)
+                {
+                    Value($"{path}[{i}]", commands[i]);
+                }
+                break;
             case List<string> list:
                 Console.WriteLine($"{path}.Count = {list.Count}");
                 for (var i = 0; i < list.Count; i++)
