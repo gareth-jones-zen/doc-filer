@@ -90,6 +90,16 @@ public sealed class AutostartTests : IDisposable
     }
 
     [Fact]
+    public void A_refused_autostart_on_is_one_line_and_exit_1()
+    {
+        task.Refusal = new TaskChangeException("Couldn't create the task: Access is denied", retry: true);
+        var (code, output, errors) = Run("on", "--config", box.ConfigPath);
+        Assert.Equal(1, code);
+        Assert.Equal("", output);
+        Assert.Equal("Couldn't create the task: Access is denied. Run `autostart on` again in a minute.\n", errors);
+    }
+
+    [Fact]
     public void Off_removes_the_task_and_stops_any_watcher_on_its_config()
     {
         task.Exists = true;
@@ -233,10 +243,13 @@ public sealed class AutostartTests : IDisposable
         public string? WorkingDir { get; private set; }
 
         public string? Fingerprint { get; set; }
+        public TaskChangeException? Refusal { get; set; }
 
         public string Enable(string exe, IReadOnlyList<string> args, string? workingDir)
         {
             Calls.Add("enable");
+            if (Refusal is not null)
+                throw Refusal;
             (Exe, Args, WorkingDir) = (exe, args, workingDir);
             return exe;
         }

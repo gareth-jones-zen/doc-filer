@@ -135,6 +135,7 @@ doc-filer autostart off
 - **`on` and `off` also stop any other doc-filer watcher on the same config**, however it was started (a `--watch` at a console, say), so only the task's runs.
 - **`status`** shows whether the watcher is running, when it last started, and how it last ended.
 - **`off`** stops it and removes the task.
+- **A change Task Scheduler refuses** (or a task that's another copy's) is one line, with "Run `autostart on` again in a minute." where retrying may help, and exit 1 (1.9.1). A missing config is still exit 2.
 
 ## Archiving old files
 

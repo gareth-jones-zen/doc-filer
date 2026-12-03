@@ -45,11 +45,16 @@ public static partial class Autostart
                 case "status":
                     return Status(output);
                 case "restart":
-                    return Restart(output, errors);
+                    return Restart(output);
                 default:
                     errors.WriteLine($"Unknown autostart command '{verb}'. Use: autostart on [--config <path>] [--log <path>] | off | restart | status");
                     return 2;
             }
+        }
+        catch (TaskChangeException error)
+        {
+            // Task Scheduler refused, or another copy owns the task: the reason on one line, exit 1.
+            return TaskChangeException.Report(error, errors, $"autostart {verb}");
         }
         catch (Exception exception)
         {
@@ -127,20 +132,13 @@ public static partial class Autostart
 
     /// <summary>Stop the watcher, wait for it to exit, and start it again, keeping the task as it is: how it picks up
     /// a new version after an upgrade (rename the two exes to .old, unzip the release, restart).</summary>
-    private static int Restart(TextWriter output, TextWriter errors)
+    private static int Restart(TextWriter output)
     {
-        try
+        // A refusal, or the old watcher still running after 30 seconds, is a TaskChangeException: Run reports it.
+        if (!Tasks(TaskName, TaskName).Restart())
         {
-            if (!Tasks(TaskName, TaskName).Restart())
-            {
-                output.WriteLine("Autostart is off, so there's nothing to restart. `doc-filer autostart on` turns it on.");
-                return 0;
-            }
-        }
-        catch (InvalidOperationException error)
-        {
-            errors.WriteLine(error.Message);
-            return 1;
+            output.WriteLine("Autostart is off, so there's nothing to restart. `doc-filer autostart on` turns it on.");
+            return 0;
         }
 
         output.WriteLine($"Restarted '{TaskName}': the watcher is running the installed version.");
