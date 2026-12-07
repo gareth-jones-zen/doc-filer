@@ -5,7 +5,7 @@ namespace DocFiler.Tests;
 /// applies only where the config has the section too.</summary>
 public sealed class BaseSettingsTests : IDisposable
 {
-    private readonly string dir = Path.Combine(Path.GetTempPath(), "doc-filer-base-" + Guid.NewGuid().ToString("N"));
+    private readonly string dir = TestTemp.NewFolder("base");
     private readonly string staging;
 
     public BaseSettingsTests()
@@ -30,16 +30,7 @@ public sealed class BaseSettingsTests : IDisposable
             """);
     }
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(dir);
 
     private FilerConfig Load(string text)
     {

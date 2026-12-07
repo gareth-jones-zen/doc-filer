@@ -9,7 +9,7 @@ namespace DocFiler.Tests;
 [Collection("Serial")]
 public sealed class PptxTests : IDisposable
 {
-    private readonly string root = Directory.CreateTempSubdirectory("doc-filer-pptx-").FullName;
+    private readonly string root = TestTemp.NewFolder("pptx");
     private readonly string staging;
     private readonly string repo;
     private readonly LogCapture log;
@@ -27,13 +27,7 @@ public sealed class PptxTests : IDisposable
     public void Dispose()
     {
         log.Dispose();
-        try
-        {
-            Directory.Delete(root, true);
-        }
-        catch (IOException)
-        {
-        }
+        TestTemp.Delete(root);
     }
 
     /// <summary>GJ-shaped rules in TOML: ad-hoc decks with pictures, conference decks recursively.</summary>

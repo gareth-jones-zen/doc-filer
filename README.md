@@ -472,6 +472,14 @@ pages.
 
 `--image-width` is worth it on image-heavy documents: a 131-slide conference write-up was 18MB at full size. JPEGs are re-saved at quality 72; the originals aren't touched.
 
+**What it leaves: the PDF, and nothing else.** Each run works in a folder of its own,
+`%LOCALAPPDATA%\doc-filer\pdf-work\<12 hex>\`, never in `%TEMP%`: pandoc's input and HTML, the shrunk images, Edge's
+profile (`--user-data-dir`, so headless Edge doesn't make a `HeadlessEdg*` profile in `%TEMP%`) and the temp folder
+pandoc and Edge are given (their `TMP` and `TEMP`, so Edge's `scoped_dir*` folders land there too). The folder is
+deleted when the run ends, tried for about five seconds because Edge holds files for a moment after it exits. If it
+still can't go, the run says so on stderr (the PDF is still made) and a `pdf` run more than a day later deletes it;
+only folders named as a run's are touched. `pdf-work\` itself stays, empty.
+
 Exit code `0` on success, `1` if the PDF couldn't be made, `2` for a bad argument.
 
 ## Shipped filters
@@ -521,6 +529,11 @@ the repository because `pandoc.exe` (about 240MB) is over GitHub's 100MB file li
 1. Download the release's `pandoc-<version>-windows-x86_64.zip`, and check it against the SHA-256 digest GitHub shows for the asset.
 2. **Compare the old and new versions' output on real files of every kind you convert** (transcripts, forms with `flatten-tables.lua`, OneNote pages). A changed output rewrites every file the next time it's reprocessed.
 3. Replace the zip in `vendor/` (the build insists on exactly one), and update the version and licence path in this README.
+
+**The tests' temp space** is background-tools-lib's shared `tests/Shared/TestTemp.cs`, linked into the test project:
+each run's folders are under `%TEMP%\tool-tests\DocFiler.Tests\<run>\` and go when the run ends (`TOOL_TESTS_KEEP=1`
+keeps them to look at). A test asks `TestTemp.NewFolder`, `NewFile` or `RunFolder`, never the system's temp folder;
+`TempUseTests` checks that. The pdf command's work folder is pointed into it too (`Pdf.WorkRoot`).
 
 A tag `v*` builds, tests and publishes a release: the zip, the two exes, `SHA256SUMS.txt` and a
 build provenance attestation.

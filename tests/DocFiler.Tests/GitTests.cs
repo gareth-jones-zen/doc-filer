@@ -13,10 +13,10 @@ namespace DocFiler.Tests;
 [Collection("Serial")]
 public sealed class GitTests : IDisposable
 {
-    private readonly string root = Directory.CreateTempSubdirectory("doc-filer-git-").FullName;
+    private readonly string root = TestTemp.NewFolder("git");
     private readonly List<(string Title, IReadOnlyList<string> Lines)> notes = [];
 
-    public void Dispose() => GitRepo.Delete(root);
+    public void Dispose() => TestTemp.Delete(root);
 
     private static JsonArray Golden() =>
         JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Golden", "hooks.json")))!.AsArray();
@@ -91,35 +91,28 @@ public sealed class GitTests : IDisposable
     {
         using var box = new Sandbox();
         var repo = new GitRepo(box.Repo);
-        try
-        {
-            var seen = Path.Combine(box.Root, "seen-by-hook.txt");
-            box.WriteConfig(60, afterRun: [Shell.PowerShellExe, "-NoProfile", "-NonInteractive", "-Command",
-                $"git status --porcelain -uall | Out-File -Encoding ascii '{seen}'"]);
-            var text = File.ReadAllText(box.ConfigPath).Replace("\"watch\":", "\"git\": { \"repo\": \"repo\", \"trailers\": [\"Co-Authored-By: X <x@example.com>\"] },\n  \"watch\":");
-            File.WriteAllText(box.ConfigPath, text);
-            var config = FilerConfig.Load(box.ConfigPath);
-            using var log = new LogCapture(box.Root);
+        var seen = Path.Combine(box.Root, "seen-by-hook.txt");
+        box.WriteConfig(60, afterRun: [Shell.PowerShellExe, "-NoProfile", "-NonInteractive", "-Command",
+            $"git status --porcelain -uall | Out-File -Encoding ascii '{seen}'"]);
+        var text = File.ReadAllText(box.ConfigPath).Replace("\"watch\":", "\"git\": { \"repo\": \"repo\", \"trailers\": [\"Co-Authored-By: X <x@example.com>\"] },\n  \"watch\":");
+        File.WriteAllText(box.ConfigPath, text);
+        var config = FilerConfig.Load(box.ConfigPath);
+        using var log = new LogCapture(box.Root);
 
-            box.AddStaging("Note 2026-11-13.txt", "a note");
-            Filer.Run(config, dryRun: true, hook: true, [], TimeSpan.FromSeconds(10), notify: Notify);
-            Filer.Run(config, dryRun: false, hook: false, [], TimeSpan.FromSeconds(10), notify: Notify);
-            Assert.Empty(repo.Commits());
+        box.AddStaging("Note 2026-11-13.txt", "a note");
+        Filer.Run(config, dryRun: true, hook: true, [], TimeSpan.FromSeconds(10), notify: Notify);
+        Filer.Run(config, dryRun: false, hook: false, [], TimeSpan.FromSeconds(10), notify: Notify);
+        Assert.Empty(repo.Commits());
 
-            box.AddStaging("Note 2026-11-14.txt", "another");
-            Filer.Run(config, dryRun: false, hook: true, [], TimeSpan.FromSeconds(10), notify: Notify);
-            var commit = Assert.Single(repo.Commits());
-            Assert.Equal("Ingest out 2026-11-14\n\nFiled automatically by doc-filer (doc-filer.json).\n\nCo-Authored-By: X <x@example.com>",
-                (string)commit!["message"]!);   // the config is outside the repository: its name alone
-            Assert.Contains("?? out/2026-11-14.md", File.ReadAllText(seen));   // the hook saw it before it was committed
-            Assert.Contains("?? out/2026-11-13.md", repo.Status().Select(s => (string)s!));   // filed without --hook: left alone
-            Assert.Contains(log.Lines, l => l.Contains("git: committed 1 path(s) as ", StringComparison.Ordinal));
-            Assert.Empty(notes);
-        }
-        finally
-        {
-            GitRepo.Delete(Path.Combine(box.Repo, ".git"));
-        }
+        box.AddStaging("Note 2026-11-14.txt", "another");
+        Filer.Run(config, dryRun: false, hook: true, [], TimeSpan.FromSeconds(10), notify: Notify);
+        var commit = Assert.Single(repo.Commits());
+        Assert.Equal("Ingest out 2026-11-14\n\nFiled automatically by doc-filer (doc-filer.json).\n\nCo-Authored-By: X <x@example.com>",
+            (string)commit!["message"]!);   // the config is outside the repository: its name alone
+        Assert.Contains("?? out/2026-11-14.md", File.ReadAllText(seen));   // the hook saw it before it was committed
+        Assert.Contains("?? out/2026-11-13.md", repo.Status().Select(s => (string)s!));   // filed without --hook: left alone
+        Assert.Contains(log.Lines, l => l.Contains("git: committed 1 path(s) as ", StringComparison.Ordinal));
+        Assert.Empty(notes);
     }
 
     [Fact]

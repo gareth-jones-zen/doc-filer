@@ -21,7 +21,7 @@ public sealed class LockTests
     [Fact]
     public void The_key_is_the_same_however_the_path_is_spelt()
     {
-        var full = Path.Combine(Path.GetTempPath(), "doc-filer-lock-test", "doc-filer.json");
+        var full = Path.Combine(TestTemp.RunFolder, "lock-test", "doc-filer.json");   // a path only: never made
         var relative = Path.GetRelativePath(Environment.CurrentDirectory, full);
         Assert.Equal(RunLock.Key(full), RunLock.Key(relative));
         Assert.Equal(RunLock.Key(full), RunLock.Key(full.ToUpperInvariant()));
@@ -32,7 +32,7 @@ public sealed class LockTests
     [Fact]
     public void An_old_builds_mutex_and_the_new_lock_exclude_each_other()
     {
-        var config = Path.Combine(Path.GetTempPath(), $"doc-filer-{Guid.NewGuid():N}.json");
+        var config = Path.Combine(TestTemp.RunFolder, $"doc-filer-{Guid.NewGuid():N}.json");   // a path for the lock's key only
         using var taken = new ManualResetEventSlim();
         using var letGo = new ManualResetEventSlim();
         var old = new Thread(() =>
@@ -75,7 +75,7 @@ public sealed class LockTests
     [Fact]
     public void The_run_lock_waits_and_times_out()
     {
-        var config = Path.Combine(Path.GetTempPath(), $"doc-filer-{Guid.NewGuid():N}.json");
+        var config = Path.Combine(TestTemp.RunFolder, $"doc-filer-{Guid.NewGuid():N}.json");   // a path for the lock's key only
         using var first = new RunLock(config);
         using var second = new RunLock(config);
         Assert.True(first.Acquire(TimeSpan.Zero));

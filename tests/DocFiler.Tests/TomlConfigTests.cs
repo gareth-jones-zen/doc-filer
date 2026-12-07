@@ -3,20 +3,9 @@ namespace DocFiler.Tests;
 /// <summary>A TOML config (1.2.0) binds to the same model as the JSON one.</summary>
 public sealed class TomlConfigTests : IDisposable
 {
-    private readonly string dir = Path.Combine(Path.GetTempPath(), "doc-filer-toml-" + Guid.NewGuid().ToString("N"));
+    private readonly string dir = TestTemp.NewFolder("toml");
 
-    public TomlConfigTests() => Directory.CreateDirectory(dir);
-
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(dir);
 
     [Theory]
     [InlineData("source_root", "sourceRoot")]

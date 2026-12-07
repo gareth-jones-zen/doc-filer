@@ -11,7 +11,7 @@ public sealed class Sandbox : IDisposable
 {
     public Sandbox(string? archive = null, IEnumerable<string>? afterRun = null)
     {
-        Root = Directory.CreateTempSubdirectory("doc-filer-tests-").FullName;
+        Root = TestTemp.NewFolder("box");
         Staging = Path.Combine(Root, "staging");
         Repo = Path.Combine(Root, "repo");
         State = Path.Combine(Root, "state");
@@ -55,16 +55,7 @@ public sealed class Sandbox : IDisposable
         return path;
     }
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(Root, recursive: true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(Root);
 }
 
 [System.Text.Json.Serialization.JsonSerializable(typeof(string[]))]

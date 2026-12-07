@@ -6,7 +6,7 @@ namespace DocFiler.Tests;
 /// days and end_date apply (when it files); it polls in seconds, [watch] check_every_seconds.</summary>
 public sealed class ScheduleTests : IDisposable
 {
-    private readonly string dir = Path.Combine(Path.GetTempPath(), "doc-filer-schedule-" + Guid.NewGuid().ToString("N"));
+    private readonly string dir = TestTemp.NewFolder("schedule");
 
     public ScheduleTests()
     {
@@ -14,16 +14,7 @@ public sealed class ScheduleTests : IDisposable
         Directory.CreateDirectory(Path.Combine(dir, "staging"));
     }
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(dir);
 
     private FilerConfig Load(string text, string name = "doc-filer.toml")
     {

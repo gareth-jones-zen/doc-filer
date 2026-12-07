@@ -18,7 +18,7 @@ namespace DocFiler;
 ///   * YAML frontmatter is stripped first. Left in, pandoc reads it as metadata and prints the
 ///     title twice.
 ///   * Relative image links resolve against the source file's folder (--resource-path), not
-///     the temp folder the stripped body is written to. Without that, every image was dropped
+///     the work folder the stripped body is written to. Without that, every image was dropped
 ///     and the PDF still "passed": 89KB against 832KB with its thirteen screenshots.
 ///     pandoc's "Could not fetch resource" warning is now an error, so that can't recur.
 ///   * The PDF path is absolute, because Edge resolves --print-to-pdf against its own working
@@ -27,11 +27,31 @@ namespace DocFiler;
 ///     last run's file then passed every check (24 Sep 2026); now a lock fails the run.
 ///   * Edge's exit code is ignored (it is non-zero on corporate-policy noise); the file is
 ///     checked instead: it must exist, start "%PDF-" and be over 10KB.
+///
+/// Each run works in a folder of its own under doc-filer's state folder, never %TEMP%:
+/// %LOCALAPPDATA%\doc-filer\pdf-work\&lt;12 hex&gt;\ holds pandoc's input and HTML, the shrunk
+/// images, Edge's profile (--user-data-dir; without one, headless Edge makes a HeadlessEdg*
+/// profile in %TEMP% and leaves it) and the temp folder pandoc and Edge are given (TMP and TEMP,
+/// so Edge's scoped_dir* folders land there too). It's deleted when the run ends, tried for
+/// five seconds because Edge holds files for a moment after it exits; one that still can't go
+/// is deleted by a run more than a day later.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public static partial class Pdf
 {
     private static readonly TimeSpan ProcessTimeout = TimeSpan.FromMinutes(5);
+
+    /// <summary>How long a work folder that couldn't be deleted is left before a later run deletes it.</summary>
+    internal static readonly TimeSpan SweepAge = TimeSpan.FromDays(1);
+
+    /// <summary>The tries at deleting a run's work folder after Edge exits, and the wait between them.</summary>
+    private const int DeleteTries = 20;
+    private static readonly TimeSpan DeleteWait = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>Where each run's work folder goes: %LOCALAPPDATA%\doc-filer\pdf-work (doc-filer's state folder, as
+    /// the watcher's). Tests point it elsewhere.</summary>
+    internal static string WorkRoot { get; set; } =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "doc-filer", "pdf-work");
 
     public static int Run(string[] args)
     {
@@ -94,19 +114,94 @@ public static partial class Pdf
             return 2;
         }
 
-        var temp = Directory.CreateTempSubdirectory("doc-filer-pdf-");
+        return InWorkFolder(work => Render(source, output, css, imageWidth, browser, work, keepHtml));
+    }
+
+    /// <summary>Runs the work in a new folder of its own under <see cref="WorkRoot"/>, with this process's TMP and
+    /// TEMP (which pandoc and Edge inherit) pointed at its temp\ subfolder, then puts them back and deletes the
+    /// folder. Work folders an earlier run couldn't delete are swept first.</summary>
+    internal static int InWorkFolder(Func<string, int> work)
+    {
+        Sweep(WorkRoot, DateTime.UtcNow);
+        var folder = Path.Combine(WorkRoot, Guid.NewGuid().ToString("N")[..12]);
+        var temp = Path.Combine(folder, "temp");
+        Directory.CreateDirectory(temp);
+        var (tmp, tempVariable) = (Environment.GetEnvironmentVariable("TMP"), Environment.GetEnvironmentVariable("TEMP"));
+        Environment.SetEnvironmentVariable("TMP", temp);
+        Environment.SetEnvironmentVariable("TEMP", temp);
         try
         {
-            return Render(source, output, css, imageWidth, browser, temp.FullName, keepHtml);
+            return work(folder);
         }
         finally
         {
-            // Edge can hold a file in the temp folder for a few seconds after it exits.
-            try { temp.Delete(recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            Environment.SetEnvironmentVariable("TMP", tmp);
+            Environment.SetEnvironmentVariable("TEMP", tempVariable);
+            if (!DeleteWorkFolder(folder))
+                Console.Error.WriteLine($"Couldn't remove the work folder {folder} yet (something still has a file open); a pdf run more than a day from now deletes it.");
         }
     }
 
-    private static int Render(string source, string output, string css, int? imageWidth, string browser, string temp, string? keepHtml)
+    /// <summary>Deletes a run's work folder, trying for about five seconds: Edge (and its crash handler) hold files
+    /// in the profile for a moment after the browser exits. True when it's gone.</summary>
+    internal static bool DeleteWorkFolder(string folder)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                if (Directory.Exists(folder))
+                    Directory.Delete(folder, recursive: true);
+                return true;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                if (attempt >= DeleteTries)
+                    return !Directory.Exists(folder);
+                Thread.Sleep(DeleteWait);
+            }
+        }
+    }
+
+    /// <summary>Deletes work folders earlier runs left (named as a run's: 12 hex digits) created more than
+    /// <see cref="SweepAge"/> before now; a held one is left for the next run. Nothing else in the root is touched.
+    /// The number deleted.</summary>
+    internal static int Sweep(string root, DateTime nowUtc)
+    {
+        var gone = 0;
+        try
+        {
+            foreach (var dir in new DirectoryInfo(root).EnumerateDirectories())
+            {
+                if (!IsWorkName(dir.Name) || dir.Attributes.HasFlag(FileAttributes.ReparsePoint) || nowUtc - dir.CreationTimeUtc <= SweepAge)
+                    continue;
+                try
+                {
+                    dir.Delete(recursive: true);
+                    gone++;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // no root yet, or it can't be read: nothing to sweep
+        }
+        return gone;
+    }
+
+    private static bool IsWorkName(string name) => name.Length == 12 && name.All(char.IsAsciiHexDigitLower);
+
+    /// <summary>What headless Edge is started with: a profile of its own inside the run's work folder.</summary>
+    internal static string[] BrowserArguments(string work, string output, string html) =>
+    [
+        "--headless", "--disable-gpu", "--no-pdf-header-footer", "--no-first-run", "--no-default-browser-check",
+        $"--user-data-dir={Path.Combine(work, "edge")}", $"--print-to-pdf={output}", new Uri(html).AbsoluteUri,
+    ];
+
+    private static int Render(string source, string output, string css, int? imageWidth, string browser, string work, string? keepHtml)
     {
         var body = StripFrontmatter(File.ReadAllText(source));
         if (string.IsNullOrWhiteSpace(body))
@@ -114,7 +209,7 @@ public static partial class Pdf
             Console.Error.WriteLine("Nothing left to render after the frontmatter.");
             return 1;
         }
-        var bodyPath = Path.Combine(temp, "body.md");
+        var bodyPath = Path.Combine(work, "body.md");
         File.WriteAllText(bodyPath, body);
 
         var title = TitleLine().Match(body) is { Success: true } match ? match.Groups[1].Value.Trim() : Path.GetFileNameWithoutExtension(source);
@@ -122,13 +217,13 @@ public static partial class Pdf
         var resourcePath = sourceFolder;
         if (imageWidth is int width)
         {
-            var reduced = Path.Combine(temp, "img");
+            var reduced = Path.Combine(work, "img");
             var count = ShrinkImages(body, sourceFolder, reduced, width);
             Console.WriteLine($"{count} images reduced to at most {width}px wide for the PDF");
             resourcePath = $"{reduced};{sourceFolder}";
         }
 
-        var html = Path.Combine(temp, "document.html");
+        var html = Path.Combine(work, "document.html");
         var (code, errors) = RunProcess(Pandoc(), [
             bodyPath, "-f", "gfm", "-t", "html5", "--standalone", "--embed-resources",
             "--resource-path", resourcePath, "--css", css, "--metadata", $"pagetitle={title}", "-o", html,
@@ -161,9 +256,7 @@ public static partial class Pdf
             return 1;
         }
 
-        var (_, browserLog) = RunProcess(browser, [
-            "--headless", "--disable-gpu", "--no-pdf-header-footer", $"--print-to-pdf={output}", new Uri(html).AbsoluteUri,
-        ]);
+        var (_, browserLog) = RunProcess(browser, BrowserArguments(work, output, html));
 
         // Edge's exit code is unreliable, so check what it made.
         var file = new FileInfo(output);

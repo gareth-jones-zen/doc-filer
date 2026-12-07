@@ -16,4 +16,9 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\DocFiler\DocFiler.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The tools' shared test temp space (background-tools-lib): every folder a test makes is under one run folder,
+         %TEMP%\tool-tests\DocFiler.Tests\<run>, removed when the run ends. -->
+    <Compile Include="$(BackgroundToolsLib)tests\Shared\TestTemp.cs" Link="TestTemp.cs" />
+  </ItemGroup>
 </Project>
