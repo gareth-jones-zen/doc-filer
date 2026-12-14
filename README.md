@@ -236,6 +236,10 @@ sees the files before they're committed.
 - **A commit that fails** (a hook in the repository refusing it, say) is logged and notified: "Archived, not committed"
   or "Filed, not committed". The files stay where they were filed. **A push that fails** is only logged; the commit
   stays. `"commit": false` keeps the section but commits nothing; with no section, nothing is committed.
+- **A repository a sync client (OneDrive) has rolled back is refused** (1.9.4, background-tools-lib's `SyncRollback`):
+  the commit is refused before anything is staged, so nothing older is committed over recent work. It's a commit that
+  fails, as above ("git: not committing: ..." in the log, then the notification); the files stay filed. Repair the
+  repository first (`right-hand repair-git` where the kit is installed).
 - **git not set up is quiet, not a failure**: with a `git` section but no git installed, or a `repo` that isn't a git
   repository, or a folder *inside* one rather than its top (nothing is committed into a repository the folder only
   sits in), the files are filed and archived as usual, one line says "git: not committing: ..." (once a process: once
